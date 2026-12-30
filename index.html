@@ -118,7 +118,11 @@ button:active{filter:brightness(1.25)}
 .leadbar button.ghost{background:var(--chipbg);color:var(--ink)}
 .statuschip{border:none;color:#fff;font-size:11px;font-weight:800;border-radius:14px;min-height:30px;padding:0 11px;flex-shrink:0}
 .zstart{color:var(--ink)}
-.zactions{margin-top:7px}
+.crmpick{font:700 16px system-ui,sans-serif;min-height:44px;max-width:150px;border-radius:9px;border:1px solid var(--line,#475569);background:#1e293b;color:#fff;padding:0 8px;flex-shrink:0}
+.leaflet-popup .crmpick{margin:6px 0}
+button.navbtn{background:none;font-family:inherit;cursor:pointer}
+button.navbtn:disabled,.crmpick:disabled{opacity:.55}
+.zactions{margin-top:7px;display:flex;flex-wrap:wrap;gap:7px}
 .navbtn{display:inline-block;font-size:12px;font-weight:700;color:var(--hot);text-decoration:none;
   border:1px solid var(--line);border-radius:8px;padding:7px 11px}
 .histnote{font-size:11px;color:var(--muted);padding:2px 2px 8px;line-height:1.5}
@@ -257,7 +261,7 @@ header{position:relative}
         <div id="tigersetup" class="card" style="cursor:default" hidden>
           <div class="name">🐯 Link the Tiger leads app — one time only</div>
           <div class="meta" style="margin-top:6px">Paste the private link you got by email. It stays on this phone. After this, website leads show on the map by themselves.</div>
-          <input class="atfield" id="tigerurl" type="password" placeholder="Paste link (starts with https://script.google.com/…)" autocomplete="off">
+          <input class="atfield" id="tigerurl" type="password" placeholder="Paste the private link here" autocomplete="off">
           <button id="tigersave" class="atsavebtn">Save & load leads</button>
         </div>
         <div id="atsetup" class="card" style="cursor:default" hidden>
@@ -1016,13 +1020,19 @@ async function doSyncAirtable(cfg, quiet){
   if(added) await geocodeMissing(LEADS.filter(l=>l.id.startsWith('at:')));
 }
 
-// --- Tiger leads app sync: website and phone leads, read from the private link.
-// --- That app owns these leads, so each sync replaces the last copy here.
+// --- Tiger leads app sync, both ways. Website and phone leads come in from the private
+// --- link. Status changes and map leads you send go back. That app owns its leads, so
+// --- each sync replaces the last copy here.
+const TIGER_STATUSES=['New','Called','Visit booked','Quoted','Won','Lost'];
 const TIGER_KEY='stormstrike-tiger';
 function tigerUrl(){ try{ return localStorage.getItem(TIGER_KEY)||''; }catch(e){ return ''; } }
 function tigerApi(link){
   try{
-    const u=new URL(link.trim()), k=u.searchParams.get('k');
+    let u=new URL(link.trim()), k=u.searchParams.get('k');
+    if(u.hostname.endsWith('tigerroofingmasonry.co')){   // the app's own link: /app/#d=<id>&k=<token>
+      const h=new URLSearchParams(u.hash.slice(1));
+      k=h.get('k'); u=new URL('https://script.google.com/macros/s/'+encodeURIComponent(h.get('d')||'')+'/exec');
+    }
     if(u.origin!=='https://script.google.com' || !/^\/macros\/s\/[\w-]+\/exec$/.test(u.pathname) || !k) return '';
     return u.origin+u.pathname+'?k='+encodeURIComponent(k)+'&api=leads';
   }catch(e){ return ''; }
@@ -1038,21 +1048,81 @@ document.getElementById('tigersave').onclick=async()=>{
   if(!api){ toast('That is not the private link from the email'); return; }
   if(await syncTiger(false, api)){
     try{ localStorage.setItem(TIGER_KEY, api); }catch(e){}
+    renderLeads();   // now linked, so other leads get their Send button
     document.getElementById('tigerurl').value='';
     document.getElementById('tigersetup').hidden=true;
   }
 };
-let TIGER_SYNCING=false;
+function tigerUnlink(){
+  toast('Leads link stopped working — paste the new one');
+  try{ localStorage.removeItem(TIGER_KEY); }catch(e){}
+  document.getElementById('tigersetup').hidden=false;
+  renderLeads();
+}
+// Sends one change to the app. Returns its answer, or null after telling the user why not.
+async function tigerPost(body){
+  const u=new URL(tigerUrl());
+  try{
+    // A plain-text body keeps the browser from sending a preflight, which Apps Script cannot answer.
+    const res=await fetch(u.origin+u.pathname,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
+      body:JSON.stringify({k:u.searchParams.get('k'),...body})});
+    const j=await res.json();
+    if(j.ok) return j;
+    if(j.error==='bad link') tigerUnlink(); else toast(j.error||'The Tiger app did not save that');
+  }catch(e){ toast('Not saved — could not reach the Tiger app. Try again'); }
+  return null;
+}
+const TIGER_BUSY=new Set();   // leads with a save on the way, so a double tap sends once
+async function tigerStatus(id, status){
+  const l=LEADS.find(x=>x.id===id);
+  if(!l || l.crm===status || TIGER_BUSY.has(id)) return renderLeads();
+  if(status==='Lost' && !confirm('Mark '+(l.name||'this lead')+' as Lost? This also cancels any visit that is booked.')) return renderLeads();
+  TIGER_BUSY.add(id); renderLeads();
+  const j=await tigerPost({api:'status', req:crypto.randomUUID(), id:id.slice(6), status});
+  TIGER_BUSY.delete(id);
+  if(j){
+    const now=LEADS.find(x=>x.id===id);
+    if(now){ now.crm=j.status||status; now.status=now.crm==='New'?'new':'follow-up'; }
+    if(status==='Won'||status==='Lost') LEADS=LEADS.filter(x=>x.id!==id);
+    leadsSave(); if(map) map.closePopup();
+    toast(`${l.name||'Lead'}: ${status}. Saved in the Tiger app`);
+  }
+  renderLeads();
+  if(j) syncTiger(true);
+}
+async function sendToTiger(id){
+  const l=LEADS.find(x=>x.id===id);
+  if(!l || l.moved || TIGER_BUSY.has(id)) return;
+  TIGER_BUSY.add(id); renderLeads();
+  // The same lead always gets the same ref, so sending it again never makes a second copy.
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id)));
+  const ref='map-'+[...hash.slice(0,14)].map(b=>b.toString(16).padStart(2,'0')).join('');
+  const j=await tigerPost({api:'add', ref, lead:{
+    name:l.name||'', phone:l.phone||'', address:l.address||(l.lat!=null?l.lat+', '+l.lon:''),
+    problem:['Map lead ('+STATUS_LABEL[l.status].toLowerCase()+')',l.notes].filter(Boolean).join('. '), source:'StormStrike map'}});
+  TIGER_BUSY.delete(id);
+  if(j){
+    const now=LEADS.find(x=>x.id===id);
+    if(now) now.moved=j.id;      // kept but hidden: the app's copy takes its place on the map
+    if(l.lat!=null && !LEADS.some(x=>x.id==='tiger:'+j.id))   // show it now, already located
+      LEADS.unshift({id:'tiger:'+j.id, name:l.name, address:l.address, phone:l.phone||'', crm:j.status||'New', notes:l.notes, status:'new', lat:l.lat, lon:l.lon});
+    leadsSave(); if(map) map.closePopup();
+    toast('Sent to the Tiger app ✓');
+  }
+  renderLeads();
+  if(j) syncTiger(true);
+}
+let TIGER_SYNCING=false, TIGER_AGAIN=false;
 async function syncTiger(quiet, api){
   api=api||tigerUrl();
-  if(!api || TIGER_SYNCING) return false;
+  if(!api) return false;
+  if(TIGER_SYNCING){ TIGER_AGAIN=true; return false; }   // run once more, so a change just made is not shown stale
   TIGER_SYNCING=true;
   try{
     const j=await (await fetch(api)).json();
     if(!j.ok){
-      toast('Leads link stopped working — paste the new one');
-      try{ localStorage.removeItem(TIGER_KEY); }catch(e){}
-      document.getElementById('tigersetup').hidden=false;
+      if(j.error==='bad link') tigerUnlink();
+      else if(!quiet) toast('The Tiger app is busy — try again in a minute');
       return false;
     }
     const old=new Map(LEADS.filter(l=>l.id.startsWith('tiger:')).map(l=>[l.id,l]));
@@ -1070,12 +1140,14 @@ async function syncTiger(quiet, api){
     if(need.length) geocodeMissing(need).catch(()=>{});
     return true;
   }catch(e){ if(!quiet) toast('Could not load leads — check your connection'); return false; }
-  finally{ TIGER_SYNCING=false; }
+  finally{
+    TIGER_SYNCING=false;
+    if(TIGER_AGAIN){ TIGER_AGAIN=false; setTimeout(()=>syncTiger(true),0); }
+  }
 }
 
 function cycleStatus(i){
   const l=LEADS[i]; if(!l) return;
-  if(l.crm){ toast('Change this one in the Tiger leads app'); return; }
   l.status=STATUSES[(STATUSES.indexOf(l.status)+1)%STATUSES.length];
   leadsSave(); renderLeads();
   if(map) map.closePopup();
@@ -1084,13 +1156,19 @@ function cycleStatus(i){
 function renderLeads(){
   if(HAS_MAP) layers.leads.clearLayers();
   const box=document.getElementById('leadlist'); box.innerHTML='';
-  document.getElementById('lcount').textContent = LEADS.length ? ' '+LEADS.length : '';
-  if(!LEADS.length){
+  const linked=!!tigerUrl();
+  // A lead sent to the Tiger app shows as the app's copy, not twice.
+  const shown=LEADS.filter(l=>!(l.moved && linked));
+  document.getElementById('lcount').textContent = shown.length ? ' '+shown.length : '';
+  if(!shown.length){
     box.innerHTML='<div class="empty">No leads yet. Easiest way: tap <b>⚡ Airtable</b> above, link it once, and your leads load themselves forever. Or tap <b>⇧ Import CSV</b> with a file of addresses (name, address, city, state, zip — or lat/lon).</div>';
     return;
   }
   const LIST_CAP=250;   // pins go on the map for every lead; the card list stays snappy
-  LEADS.forEach((l,idx)=>{
+  shown.forEach((l,n)=>{
+    const idx=LEADS.indexOf(l), busy=TIGER_BUSY.has(l.id)?' disabled':'';
+    const pick=l.crm?`<select class="crmpick" data-id="${esc(l.id)}" aria-label="Status"${busy}>${TIGER_STATUSES.map(s=>`<option${s===l.crm?' selected':''}>${s}</option>`).join('')}</select>`:'';
+    const send=!l.crm&&linked?`<button class="navbtn tigersend" data-id="${esc(l.id)}"${busy}>🐯 ${busy?'Sending…':'Send to Tiger app'}</button>`:'';
     const color=STATUS_COLOR[l.status]||'#2563eb';
     const label=l.crm||STATUS_LABEL[l.status];
     const digits=(l.phone||'').replace(/\D/g,'');
@@ -1098,24 +1176,28 @@ function renderLeads(){
     if(HAS_MAP && l.lat!=null){
       L.circleMarker([l.lat,l.lon],{radius:8,color:'#fff',weight:2,fillColor:color,fillOpacity:.95})
         .addTo(layers.leads)
-        .bindPopup(`<b>${esc(l.name||'Lead')}</b><br>${esc(l.address)}<br>Status: <b>${esc(label)}</b><br>`+
-          (l.crm?call+' ':`<button onclick="cycleStatus(${idx})" style="margin:6px 6px 0 0;min-height:32px;border:none;border-radius:7px;background:${color};color:#fff;font-weight:700;padding:0 10px">Next status ›</button>`)+
+        .bindPopup(`<b>${esc(l.name||'Lead')}</b><br>${esc(l.address)}<br>`+
+          (l.crm?pick+'<br>'+call+' ':`Status: <b>${esc(label)}</b><br>`+send+` <button onclick="cycleStatus(${idx})" style="margin:6px 6px 0 0;min-height:32px;border:none;border-radius:7px;background:${color};color:#fff;font-weight:700;padding:0 10px">Next status ›</button>`)+
           `<a href="${navUrl(l.lat,l.lon)}" target="_blank" rel="noopener">🧭 Navigate</a>`);
     }
-    if(idx>=LIST_CAP) return;
+    if(n>=LIST_CAP) return;
     const mi = l.lat!=null ? Math.round(miBetween(HOME,[l.lat,l.lon]))+' mi from base' : l.address ? 'locating address…' : 'no address yet';
     const el=document.createElement('div'); el.className='card';
     el.innerHTML=`<div class="top"><span class="name">${esc(l.name||l.address||'Lead')}</span>
-        <button class="statuschip" style="background:${color}">${esc(label)}</button></div>
-      <div class="meta">${esc(l.address)}${l.notes?'<br>'+esc(l.notes):''}<br>${mi}</div>${call?`<div class="zactions">${call}</div>`:''}`;
-    el.querySelectorAll('.navbtn').forEach(a=>a.onclick=e=>e.stopPropagation());
-    el.querySelector('.statuschip').onclick=e=>{ e.stopPropagation(); cycleStatus(idx); };
-    el.onclick=()=>{ if(l.lat!=null) focusOnMap([l.lat,l.lon],14); };
+        ${pick||`<button class="statuschip" style="background:${color}">${esc(label)}</button>`}</div>
+      <div class="meta">${esc(l.address)}${l.notes?'<br>'+esc(l.notes):''}<br>${mi}</div>${call||send?`<div class="zactions">${call}${send}</div>`:''}`;
+    const chip=el.querySelector('.statuschip');
+    if(chip) chip.onclick=e=>{ e.stopPropagation(); cycleStatus(idx); };
+    el.onclick=e=>{ if(e.target.closest('a,button,select')) return; if(l.lat!=null) focusOnMap([l.lat,l.lon],14); };
     box.appendChild(el);
   });
-  if(LEADS.length>LIST_CAP)
-    box.insertAdjacentHTML('beforeend',`<div class="empty">…plus ${LEADS.length-LIST_CAP} more — every lead is pinned on the map (tap pins to work them). Use ⬇ CSV for the full list.</div>`);
+  if(shown.length>LIST_CAP)
+    box.insertAdjacentHTML('beforeend',`<div class="empty">…plus ${shown.length-LIST_CAP} more — every lead is pinned on the map (tap pins to work them). Use ⬇ CSV for the full list.</div>`);
 }
+
+// One listener each for the list and the map popups, which Leaflet draws on demand.
+document.addEventListener('change',e=>{ if(e.target.matches('.crmpick')) tigerStatus(e.target.dataset.id, e.target.value); });
+document.addEventListener('click',e=>{ const b=e.target.closest('.tigersend'); if(b) sendToTiger(b.dataset.id); });
 
 // ======================= ANALYST EXPORT (input contract for PROMPT.md) =======================
 const DATA = { reports:null, alerts:null, spc:null };
