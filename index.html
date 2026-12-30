@@ -147,6 +147,7 @@ button:active{filter:brightness(1.25)}
 .legend .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
 .legend .sw{display:inline-block;width:12px;height:10px;margin-right:6px;vertical-align:middle;border:1px solid #999}
 .leaflet-tooltip{font-family:inherit;font-size:12px}
+:root:not([data-theme="light"]) .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9) grayscale(.5)}
 :root:not([data-theme="light"]) .leaflet-popup-content-wrapper,
 :root:not([data-theme="light"]) .leaflet-popup-tip,
 :root:not([data-theme="light"]) .leaflet-tooltip{background:#1b2230;color:var(--ink);border-color:#2b3446}
@@ -247,11 +248,18 @@ header{position:relative}
       <section class="pane" id="pane-leads">
         <div class="leadbar">
           <button id="importcsv">⇧ Import CSV</button>
+          <button id="tigerlink">🐯 Website leads</button>
           <button id="airtable">⚡ Airtable</button>
           <button id="exportleads" class="ghost">⬇ CSV</button>
           <button id="clearleads" class="ghost">Clear</button>
         </div>
         <input type="file" id="csvfile" accept=".csv,text/csv" hidden>
+        <div id="tigersetup" class="card" style="cursor:default" hidden>
+          <div class="name">🐯 Link the Tiger leads app — one time only</div>
+          <div class="meta" style="margin-top:6px">Paste the private link you got by email. It stays on this phone. After this, website leads show on the map by themselves.</div>
+          <input class="atfield" id="tigerurl" type="password" placeholder="Paste link (starts with https://script.google.com/…)" autocomplete="off">
+          <button id="tigersave" class="atsavebtn">Save & load leads</button>
+        </div>
         <div id="atsetup" class="card" style="cursor:default" hidden>
           <div class="name">⚡ Link your Airtable — one time only</div>
           <div class="meta" style="margin-top:6px">1. Tap the button below. Make a token — give it <b>data.records:read</b> and pick your base.<br>
@@ -269,7 +277,7 @@ header{position:relative}
     </div>
     <div class="fineprint">
       Data: <a href="https://mesonet.agron.iastate.edu/" target="_blank" rel="noopener">Iowa Environmental Mesonet</a> (NWS storm reports) ·
-      <a href="https://www.weather.gov/documentation/services-web-api" target="_blank" rel="noopener">api.weather.gov</a> · SPC outlook.
+      <a href="https://www.weather.gov/documentation/services-web-api" target="_blank" rel="noopener">api.weather.gov</a> · SPC outlook · map &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>.
       Spotter reports — ground-truth before promising anything. Auto-refreshes every 15 min.
     </div>
   </aside>
@@ -282,7 +290,7 @@ header{position:relative}
     <h2>⚡ StormStrike — 10 seconds to learn</h2>
     <p>🌩 <b>The map shows where storms hit.</b> Red circles are the best streets to knock today. Fresh data loads by itself every 15 minutes.</p>
     <p>👆 <b>Tap a circle</b> to see the storm facts, what to say at the door, and a Navigate button.</p>
-    <p>📍 <b>Leads tab is your address list.</b> Link your Airtable once and new leads show up on their own. Tap a pin to mark Visited.</p>
+    <p>📍 <b>Leads tab is your address list.</b> Link your website leads or Airtable once and new leads show up on their own. Tap a pin to mark Visited.</p>
     <button id="wgo">Let's go</button>
   </div>
 </div>
@@ -310,15 +318,15 @@ const THEME_KEY='stormstrike-theme';
 let THEME='dark';
 try{ THEME=localStorage.getItem(THEME_KEY)||'dark'; }catch(e){}
 document.documentElement.dataset.theme=THEME;
-const tileUrl=t=>`https://{s}.basemaps.cartocdn.com/${t==='light'?'light_all':'dark_all'}/{z}/{x}/{y}{r}.png`;
+const TILE_URL='https://tile.openstreetmap.org/{z}/{x}/{y}.png';   // dark mode tints these in CSS
 
 // ======================= MAP (degrades to list-only if Leaflet is unreachable) =======================
 const HAS_MAP = typeof L !== 'undefined';
-let map = null, layers = null, baseTiles = null;
+let map = null, layers = null;
 if(HAS_MAP){
   map = L.map('map', {preferCanvas:true, zoomControl:true, doubleClickZoom:false}).setView([39.9, -75.7], 8);
-  baseTiles = L.tileLayer(tileUrl(THEME),
-    {attribution:'&copy; OpenStreetMap &copy; CARTO', maxZoom:18}).addTo(map);
+  L.tileLayer(TILE_URL,
+    {attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>', maxZoom:18}).addTo(map);
   [30,60,90,120].forEach(mi => L.circle(HOME,{radius:mi*1609.34,color:'#9aa3ad',weight:1,dashArray:'4 6',fill:false}).addTo(map).bindTooltip(mi+' mi'));
   L.circleMarker(HOME,{radius:9,color:'#fff',weight:2,fillColor:'#111',fillOpacity:1}).addTo(map)
     .bindTooltip('<b>HOME BASE</b><br>Media, PA',{direction:'top'});
@@ -734,8 +742,8 @@ const SPC_STYLE={TSTM:'#cfe8cf',MRGL:'#a9dfbf',SLGT:'#f6e58d',ENH:'#e59866',MDT:
 async function loadSPC(){
   setPill('p-spc','warn','Forecast…');
   const candidates=[
-    'https://www.spc.noaa.gov/products/outlook/day1otlk_cat.geojson',
-    'https://www.spc.noaa.gov/products/outlook/day2otlk_cat.geojson',
+    'https://www.spc.noaa.gov/products/outlook/day1otlk_cat.nolyr.geojson',
+    'https://www.spc.noaa.gov/products/outlook/day2otlk_cat.nolyr.geojson',
     'https://mesonet.agron.iastate.edu/geojson/spc_outlook.geojson?day=1&cat=categorical'
   ];
   for(const url of candidates){
@@ -1008,8 +1016,66 @@ async function doSyncAirtable(cfg, quiet){
   if(added) await geocodeMissing(LEADS.filter(l=>l.id.startsWith('at:')));
 }
 
+// --- Tiger leads app sync: website and phone leads, read from the private link.
+// --- That app owns these leads, so each sync replaces the last copy here.
+const TIGER_KEY='stormstrike-tiger';
+function tigerUrl(){ try{ return localStorage.getItem(TIGER_KEY)||''; }catch(e){ return ''; } }
+function tigerApi(link){
+  try{
+    const u=new URL(link.trim()), k=u.searchParams.get('k');
+    if(u.origin!=='https://script.google.com' || !/^\/macros\/s\/[\w-]+\/exec$/.test(u.pathname) || !k) return '';
+    return u.origin+u.pathname+'?k='+encodeURIComponent(k)+'&api=leads';
+  }catch(e){ return ''; }
+}
+document.getElementById('tigerlink').onclick=()=>{
+  if(tigerUrl()){ syncTiger(false); return; }
+  const box=document.getElementById('tigersetup');
+  box.hidden=!box.hidden;
+  if(!box.hidden) document.getElementById('tigerurl').focus();
+};
+document.getElementById('tigersave').onclick=async()=>{
+  const api=tigerApi(document.getElementById('tigerurl').value);
+  if(!api){ toast('That is not the private link from the email'); return; }
+  if(await syncTiger(false, api)){
+    try{ localStorage.setItem(TIGER_KEY, api); }catch(e){}
+    document.getElementById('tigerurl').value='';
+    document.getElementById('tigersetup').hidden=true;
+  }
+};
+let TIGER_SYNCING=false;
+async function syncTiger(quiet, api){
+  api=api||tigerUrl();
+  if(!api || TIGER_SYNCING) return false;
+  TIGER_SYNCING=true;
+  try{
+    const j=await (await fetch(api)).json();
+    if(!j.ok){
+      toast('Leads link stopped working — paste the new one');
+      try{ localStorage.removeItem(TIGER_KEY); }catch(e){}
+      document.getElementById('tigersetup').hidden=false;
+      return false;
+    }
+    const old=new Map(LEADS.filter(l=>l.id.startsWith('tiger:')).map(l=>[l.id,l]));
+    const fresh=(j.leads||[]).map(x=>{
+      const id='tiger:'+x.id, address=String(x.address||''), was=old.get(id);
+      const same=was && was.address===address;
+      return {id, name:String(x.name||''), address, phone:String(x.phone||''), crm:String(x.status||'New'),
+        notes:[x.problem,x.source].filter(Boolean).join(' · '), status:x.status==='New'?'new':'follow-up',
+        lat:same?was.lat:null, lon:same?was.lon:null};
+    });
+    LEADS=fresh.concat(LEADS.filter(l=>!l.id.startsWith('tiger:')));
+    leadsSave(); renderLeads();
+    if(!quiet) toast(`${fresh.length} open lead${fresh.length===1?'':'s'} loaded`);
+    const need=fresh.filter(l=>l.lat==null && l.address);
+    if(need.length) geocodeMissing(need).catch(()=>{});
+    return true;
+  }catch(e){ if(!quiet) toast('Could not load leads — check your connection'); return false; }
+  finally{ TIGER_SYNCING=false; }
+}
+
 function cycleStatus(i){
   const l=LEADS[i]; if(!l) return;
+  if(l.crm){ toast('Change this one in the Tiger leads app'); return; }
   l.status=STATUSES[(STATUSES.indexOf(l.status)+1)%STATUSES.length];
   leadsSave(); renderLeads();
   if(map) map.closePopup();
@@ -1026,19 +1092,23 @@ function renderLeads(){
   const LIST_CAP=250;   // pins go on the map for every lead; the card list stays snappy
   LEADS.forEach((l,idx)=>{
     const color=STATUS_COLOR[l.status]||'#2563eb';
+    const label=l.crm||STATUS_LABEL[l.status];
+    const digits=(l.phone||'').replace(/\D/g,'');
+    const call=digits.length>=10?`<a class="navbtn" href="tel:${digits}">📞 Call</a>`:'';
     if(HAS_MAP && l.lat!=null){
       L.circleMarker([l.lat,l.lon],{radius:8,color:'#fff',weight:2,fillColor:color,fillOpacity:.95})
         .addTo(layers.leads)
-        .bindPopup(`<b>${esc(l.name||'Lead')}</b><br>${esc(l.address)}<br>Status: <b>${STATUS_LABEL[l.status]}</b><br>`+
-          `<button onclick="cycleStatus(${idx})" style="margin:6px 6px 0 0;min-height:32px;border:none;border-radius:7px;background:${color};color:#fff;font-weight:700;padding:0 10px">Next status ›</button>`+
+        .bindPopup(`<b>${esc(l.name||'Lead')}</b><br>${esc(l.address)}<br>Status: <b>${esc(label)}</b><br>`+
+          (l.crm?call+' ':`<button onclick="cycleStatus(${idx})" style="margin:6px 6px 0 0;min-height:32px;border:none;border-radius:7px;background:${color};color:#fff;font-weight:700;padding:0 10px">Next status ›</button>`)+
           `<a href="${navUrl(l.lat,l.lon)}" target="_blank" rel="noopener">🧭 Navigate</a>`);
     }
     if(idx>=LIST_CAP) return;
-    const mi = l.lat!=null ? Math.round(miBetween(HOME,[l.lat,l.lon]))+' mi from base' : 'locating address…';
+    const mi = l.lat!=null ? Math.round(miBetween(HOME,[l.lat,l.lon]))+' mi from base' : l.address ? 'locating address…' : 'no address yet';
     const el=document.createElement('div'); el.className='card';
     el.innerHTML=`<div class="top"><span class="name">${esc(l.name||l.address||'Lead')}</span>
-        <button class="statuschip" style="background:${color}">${STATUS_LABEL[l.status]}</button></div>
-      <div class="meta">${esc(l.address)}${l.notes?'<br>'+esc(l.notes):''}<br>${mi}</div>`;
+        <button class="statuschip" style="background:${color}">${esc(label)}</button></div>
+      <div class="meta">${esc(l.address)}${l.notes?'<br>'+esc(l.notes):''}<br>${mi}</div>${call?`<div class="zactions">${call}</div>`:''}`;
+    el.querySelectorAll('.navbtn').forEach(a=>a.onclick=e=>e.stopPropagation());
     el.querySelector('.statuschip').onclick=e=>{ e.stopPropagation(); cycleStatus(idx); };
     el.onclick=()=>{ if(l.lat!=null) focusOnMap([l.lat,l.lon],14); };
     box.appendChild(el);
@@ -1190,7 +1260,6 @@ themeBtn.onclick=()=>{
   THEME = THEME==='light' ? 'dark' : 'light';
   document.documentElement.dataset.theme=THEME;
   themeBtn.textContent = THEME==='light' ? '🌙' : '☀';
-  if(baseTiles) baseTiles.setUrl(tileUrl(THEME));
   try{ localStorage.setItem(THEME_KEY,THEME); }catch(e){}
 };
 document.getElementById('importcsv').onclick=()=>document.getElementById('csvfile').click();
@@ -1239,10 +1308,12 @@ refreshAll();
 // and alongside each 15-minute weather refresh — no manual imports needed
 const atBoot=atConfig();
 if(atBoot && atBoot.token) syncAirtable(atBoot, true);
+syncTiger(true);
 setInterval(()=>{
   refreshAll();
   const c=atConfig();
   if(c && c.token) syncAirtable(c, true);
+  syncTiger(true);
 }, REFRESH_MS);
 </script>
 </body>

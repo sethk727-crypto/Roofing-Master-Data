@@ -78,6 +78,10 @@ only to api.airtable.com). It understands the Roofing Lead Engine columns (Prope
 Town, ZIP, County/State, Owner Name, Campaign, Status, Year Built) and syncing never
 overwrites statuses you've set.
 
+**Website leads:** tap **🐯 Website leads** once and paste the private link from the Tiger leads
+app email. Open leads show as pins with a Call button and refresh with the weather. Their status
+is changed in the Tiger leads app, not here. The link is saved only on your device.
+
 **After that one-time setup, imports are automatic:** the app re-syncs your Airtable every
 time it opens and again with every 15-minute weather refresh, silently adding any new records
 and dropping their pins — you never upload anything again. (⚡ still works as a manual
