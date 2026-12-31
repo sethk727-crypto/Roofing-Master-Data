@@ -78,6 +78,13 @@ only to api.airtable.com). It understands the Roofing Lead Engine columns (Prope
 Town, ZIP, County/State, Owner Name, Campaign, Status, Year Built) and syncing never
 overwrites statuses you've set.
 
+**🏠 Find homes:** open **🕘 History** (or a target's details) and tap **🏠 Find homes** on a storm. The app asks
+Montgomery County's free property records for standalone houses built 1990 to 2010 within a mile of the reports (two
+miles if there are few), keeps the ones whose tax mail goes to the house, and adds up to 200 to Leads, closest first.
+Montgomery County, PA only: the other counties do not share house ages this way. Owner names are never fetched.
+Export them with **⬇ CSV** to print letters. These people did not ask to hear from you, so write or knock, and never
+call or text them.
+
 **Website leads:** tap **🐯 Website leads** once and paste the private link from the Tiger leads
 app email. Open leads show as pins with a Call button and refresh with the weather. It works both ways:
 pick a new status on a website lead and it is saved in the app, or tap **🐯 Send to Tiger app** on

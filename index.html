@@ -429,6 +429,62 @@ let toastT;
 function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg;
   t.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('show'),2600); }
 
+// ======================= FIND HOMES (county property records near the storm) =======================
+// Montgomery County shares its property records, with the year each house was built, as free open data.
+// Keeps houses that stand alone, were built 1990 to 2010, and get their tax mail at the house (so the
+// owner likely lives there). Owner names are never asked for.
+const PARCELS='https://gis.montcopa.org/arcgis/rest/services/Parcels/Montgomery_County_Parcel_Data/FeatureServer/0/query';
+const HOMES_MAX=200;
+const tidy=t=>(t||'').replace(/\s+/g,' ').trim();
+const titleCase=t=>tidy(t).toLowerCase().replace(/(^|[\s-])([a-z])/g,(m,a,b)=>a+b.toUpperCase());
+async function homesNear(r,miles){
+  const out=[];
+  for(let start=0;start<6000;start+=2000){
+    const q=new URLSearchParams({f:'json',where:"LAND_USE='1101' AND YEAR_BUILT>=1990 AND YEAR_BUILT<=2010 AND STYLE NOT IN ('04','09','10','15','23')",
+      geometry:r.lon+','+r.lat,geometryType:'esriGeometryPoint',inSR:4326,distance:Math.round(miles*1609),units:'esriSRUnit_Meter',
+      outFields:'TAXPIN,LOCATION1,ADDR1,ADDR2,ADDR3,YEAR_BUILT',returnGeometry:false,returnCentroid:true,outSR:4326,
+      orderByFields:'TAXPIN',resultOffset:start,resultRecordCount:2000});
+    const d=await getJSON(PARCELS+'?'+q);
+    if(d.error) throw new Error(d.error.message);
+    out.push(...(d.features||[]));
+    if(!d.exceededTransferLimit) break;
+  }
+  return out;
+}
+async function findHomes(reports,btn){
+  if(btn.disabled) return;
+  const label=btn.textContent; btn.disabled=true; btn.textContent='🏠 Looking…';
+  try{
+    // Biggest hail first, then wind damage. Reports at the same spot count once.
+    const spots=[]; [...reports].sort((a,b)=>(b.mag||0)-(a.mag||0)).forEach(r=>{ if(spots.length<8 && !spots.some(s=>miBetween([s.lat,s.lon],[r.lat,r.lon])<.3)) spots.push(r); });
+    let found=new Map();
+    for(const miles of [1,2]){
+      found=new Map();
+      const sets=await Promise.all(spots.map(r=>homesNear(r,miles)));
+      sets.forEach((set,i)=>set.forEach(f=>{
+        const a=f.attributes, c=f.centroid, r=spots[i], street=tidy(a.LOCATION1);
+        const place=tidy(a.ADDR3).match(/^(.+?),? PA (\d{5})/);
+        if(!c||!place||(tidy(a.ADDR1)!==street&&tidy(a.ADDR2)!==street)) return;
+        const mi=miBetween([r.lat,r.lon],[c.y,c.x]), had=found.get(a.TAXPIN);
+        if(had&&had.mi<=mi) return;
+        const day=new Date(r.valid).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+        found.set(a.TAXPIN,{mi,lat:c.y,lon:c.x,address:titleCase(street)+', '+titleCase(place[1])+', PA, '+place[2],
+          notes:'built '+a.YEAR_BUILT+' · '+(r.kind==='hail'?r.mag+'″ hail':'wind damage')+' reported '+Math.max(.1,mi).toFixed(1)+' mi away, '+day});
+      }));
+      if(found.size>=20) break;
+    }
+    const have=new Set(LEADS.map(l=>(l.address||'').toLowerCase()));
+    const near=[...found.values()].sort((a,b)=>a.mi-b.mi);
+    const fresh=near.filter(h=>!have.has(h.address.toLowerCase())).slice(0,HOMES_MAX);
+    if(!fresh.length){ toast(near.length?'Those homes are already in Leads':'No homes found. This works in Montgomery County, PA only.'); return; }
+    fresh.forEach(h=>LEADS.push({id:('|'+h.address).toLowerCase(),name:'',address:h.address,notes:h.notes,status:'new',lat:h.lat,lon:h.lon}));
+    leadsSave(); renderLeads(); applyWindow();
+    toast('Added '+fresh.length+' homes to Leads, closest first');
+    document.querySelector('.tab[data-tab="leads"]').click();
+  }catch(e){ toast('The county site did not answer. Try again in a minute.'); }
+  finally{ btn.disabled=false; btn.textContent=label; }
+}
+
 // ======================= UI: tabs =======================
 document.querySelectorAll('.tab').forEach(b=>{
   b.onclick=()=>{
@@ -476,12 +532,13 @@ const CACHE_KEY = 'stormstrike-lsr90-v1';
 async function loadLSR90(){
   setPill('p-lsr','warn','Reports…');
   const ets = new Date(), sts = new Date(Date.now()-HISTORY_DAYS*86400000);
-  const url = `https://mesonet.agron.iastate.edu/api/1/nws/lsrs_by_point.json`
+  const url = `https://mesonet.agron.iastate.edu/api/1/nws/lsrs_by_point.geojson`
     + `?lon=${HOME[1]}&lat=${HOME[0]}&radius_miles=${RADIUS_MI}`
     + `&begints=${iso(sts)}&endts=${iso(ets)}`;
   const gj = await getJSON(url);
+  if(!Array.isArray(gj.features)) throw new Error('Storm feed changed format');  // never pass this off as a quiet stretch
   const hail=[], wind=[], gust=[];
-  (gj.features||[]).forEach(f=>{
+  gj.features.forEach(f=>{
     const p=f.properties||{}, g=f.geometry||{};
     if(!g.coordinates) return;
     const lon=g.coordinates[0], lat=g.coordinates[1];
@@ -651,8 +708,8 @@ function doorScript(c){
   const town=(c.label||'').split(',')[0];
   const era=c.medYear?`a lot of the ${Math.floor(c.medYear/10)*10}s-built homes here`:'a lot of the older homes here';
   if(c.maxHail>=0.75)
-    return `Hi, I'm with [Your Company] out of Media — that ${day} storm dropped ${c.maxHail}″ hail on ${town}, and we're doing free documented roof inspections on this block. ${era.charAt(0).toUpperCase()+era.slice(1)} still have 3-tab shingles — want me to take a quick look while I'm on your street?`;
-  return `Hi, I'm with [Your Company] out of Media — the ${day} winds caused reported damage around ${town}, so we're doing free documented roof checks on this street. Ten minutes, you keep the photos either way — want me to add your place while I'm here?`;
+    return `Hi, I'm with Tiger Roofing & Masonry — that ${day} storm dropped ${c.maxHail}″ hail on ${town}, and we're doing free documented roof inspections on this block. ${era.charAt(0).toUpperCase()+era.slice(1)} still have 3-tab shingles — want me to take a quick look while I'm on your street?`;
+  return `Hi, I'm with Tiger Roofing & Masonry — the ${day} winds caused reported damage around ${town}, so we're doing free documented roof checks on this street. Ten minutes, you keep the photos either way — want me to add your place while I'm here?`;
 }
 function showZoneDetail(c,rank){
   const zonesTab=document.querySelector('.tab[data-tab="zones"]'); if(zonesTab) zonesTab.click();
@@ -672,10 +729,12 @@ function showZoneDetail(c,rank){
       <a class="navbtn" href="${navUrl(c.lat,c.lon)}" target="_blank" rel="noopener">🧭 Navigate</a>
       <a class="navbtn" href="#" id="zdrow">📎 Copy Spotio row</a>
       <a class="navbtn" href="#" id="zdcsv">📊 Zone CSV</a>
+      <button class="navbtn" id="zdhomes">🏠 Find homes</button>
     </div>`;
   document.getElementById('zones').prepend(el);
   const panes=document.querySelector('.tabpanes'); if(panes) panes.scrollTop=0;
   document.getElementById('zdclose').onclick=()=>el.remove();
+  document.getElementById('zdhomes').onclick=e=>findHomes(c.members,e.currentTarget);
   document.getElementById('zdcopy').onclick=async e=>{ e.preventDefault();
     try{ await navigator.clipboard.writeText(script); toast('Door script copied'); }catch(err){ toast('Could not copy on this browser'); } };
   document.getElementById('zdrow').onclick=async e=>{ e.preventDefault();
@@ -817,6 +876,11 @@ function renderHistory(){
     const el=document.createElement('div'); el.className='card'+(dayFilter===k?' dayon':'');
     el.innerHTML=`<div class="top"><span class="name">${label}${maxH>=1?'<span class="badge hail">'+maxH+'″ HAIL</span>':''}</span><span class="meta">${agoD}d ago</span></div>
       <div class="meta">${bits.join(' · ')}${towns?'<br>'+esc(towns):''}</div>`;
+    const near=[...d.hail.filter(h=>h.mag>=.75).map(r=>({...r,kind:'hail'})),...d.wind.map(r=>({...r,mag:0,kind:'wind'}))].filter(r=>r.county==='Montgomery'&&r.st==='PA');
+    if(near.length){
+      el.insertAdjacentHTML('beforeend','<div class="zactions"><button class="navbtn">🏠 Find homes in Montgomery County</button></div>');
+      el.querySelector('.navbtn').onclick=e=>{ e.stopPropagation(); findHomes(near,e.currentTarget); };
+    }
     el.onclick=()=>toggleHistoryDay(k,days);
     box.appendChild(el);
   });
@@ -1161,7 +1225,7 @@ function renderLeads(){
   const shown=LEADS.filter(l=>!(l.moved && linked));
   document.getElementById('lcount').textContent = shown.length ? ' '+shown.length : '';
   if(!shown.length){
-    box.innerHTML='<div class="empty">No leads yet. Easiest way: tap <b>⚡ Airtable</b> above, link it once, and your leads load themselves forever. Or tap <b>⇧ Import CSV</b> with a file of addresses (name, address, city, state, zip — or lat/lon).</div>';
+    box.innerHTML='<div class="empty">No leads yet. Easiest way: tap <b>⚡ Airtable</b> above, link it once, and your leads load themselves forever. Or open <b>🕘 History</b> and tap <b>🏠 Find homes</b> on a storm day. Or tap <b>⇧ Import CSV</b> with a file of addresses (name, address, city, state, zip — or lat/lon).</div>';
     return;
   }
   const LIST_CAP=250;   // pins go on the map for every lead; the card list stays snappy
@@ -1185,7 +1249,7 @@ function renderLeads(){
     const el=document.createElement('div'); el.className='card';
     el.innerHTML=`<div class="top"><span class="name">${esc(l.name||l.address||'Lead')}</span>
         ${pick||`<button class="statuschip" style="background:${color}">${esc(label)}</button>`}</div>
-      <div class="meta">${esc(l.address)}${l.notes?'<br>'+esc(l.notes):''}<br>${mi}</div>${call||send?`<div class="zactions">${call}${send}</div>`:''}`;
+      <div class="meta">${[l.name&&esc(l.address),esc(l.notes),mi].filter(Boolean).join('<br>')}</div>${call||send?`<div class="zactions">${call}${send}</div>`:''}`;
     const chip=el.querySelector('.statuschip');
     if(chip) chip.onclick=e=>{ e.stopPropagation(); cycleStatus(idx); };
     el.onclick=e=>{ if(e.target.closest('a,button,select')) return; if(l.lat!=null) focusOnMap([l.lat,l.lon],14); };
